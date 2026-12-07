@@ -269,6 +269,9 @@ const PATTERNS = [
   [/^(\S+) 无法读取：([\s\S]*)$/, (name, m) => `${name} could not be read: ${m}`],
   [/^术语表里已经有「(.*)」。$/, (term) => `The glossary already has “${term}”.`],
   [/^术语表最多 (\d+) 条，请先删除一些。$/, (n) => `The glossary holds at most ${n} terms. Delete some first.`],
+  [/^请粘贴词表或选择文件。$/, () => "Paste a term list or choose a file."],
+  [/^没有找到术语。每行写一个术语。$/, () => "No terms found. Put one term on each line."],
+  [/^词表太长，请拆成几份导入（每份最多 20 万字）。$/, () => "The list is too long. Import it in parts of up to 200,000 characters."],
   [/^文档超过 ([\d,]+) 字，请拆成多个文件。$/, (n) => `The document is over ${n} characters. Split it into several files.`],
 ];
 

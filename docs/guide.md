@@ -143,7 +143,7 @@ When you add a document, the notes model picks up to 40 technical terms, product
   - Chinese terms by their pinyin ("红蒙" → 鸿蒙). Two-character terms need the same syllables and at least one right character; in longer terms, zh/z, ch/c, sh/s, n/l and -ng/-n also count as the same sound. The pinyin table covers the 8,105 characters of the Table of General Standard Chinese Characters;
 - terms in the transcript get a dotted underline; hover to see the translation and definition.
 
-**More → Glossary** lets you search, add and edit terms (yours take precedence). Deleting a document deletes the terms taken from it. With Groq's Whisper models, the terms are also passed to speech recognition as a hint.
+**More → Glossary** lets you search, add and edit terms (yours take precedence). **Import list** adds a whole term list at once: paste it or choose a .txt, .csv, .tsv or .md file, with one term per line, optionally as `term = translation`; CSV, TSV and Markdown tables also work. Imported terms count as yours and replace extracted ones; the file is read in your browser, and imported terms are used like any other glossary term. Deleting a document deletes the terms taken from it. With Groq's Whisper models, the terms are also passed to speech recognition as a hint.
 
 ### Answers
 - Choose **How Gloss helps** on **New meeting** or in **Session**. Pick **Captions and translations only**, keep the default **Alert me and suggest a reply when addressed**, or select **Answer every question from others** for talking points and a reply in the meeting language. You can also select **Draft a reply** beside a question in the transcript.

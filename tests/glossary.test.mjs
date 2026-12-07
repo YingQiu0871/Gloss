@@ -6,6 +6,8 @@ import {
   fuzzySyllable,
   pinyinOf,
   glossaryInstructions,
+  mergeTermList,
+  parseTermList,
   soundKey,
   splitByTerms,
   termKey,
@@ -126,4 +128,98 @@ test("Every character of the general standard table has a reading", () => {
   assert.deepEqual(pinyinOf("绿").exact.sort(), ["lu", "lv"]);
   assert.equal(pinyinOf("a"), undefined);
   assert.equal(pinyinOf("鸿").exact[0], "hong");
+});
+
+const rows = (text) => parseTermList(text).map((e) => [e.term, e.translation, e.definition]);
+
+test("term lists: each line shape", () => {
+  assert.deepEqual(rows("mitochondria"), [["mitochondria", "", ""]]);
+  assert.deepEqual(rows("cell = 细胞\nDNA ＝ 脱氧核糖核酸\nRNA → 核糖核酸\nATP -> 三磷酸腺苷"), [
+    ["cell", "细胞", ""], ["DNA", "脱氧核糖核酸", ""], ["RNA", "核糖核酸", ""], ["ATP", "三磷酸腺苷", ""],
+  ]);
+  assert.deepEqual(rows("enzyme\t酶\tspeeds up reactions"), [["enzyme", "酶", "speeds up reactions"]]);
+  assert.deepEqual(rows('"a, b",c,d\nplain,译法'), [["a, b", "c", "d"], ["plain", "译法", ""]]);
+  assert.deepEqual(rows('"say ""hi""",x'), [['say "hi"', "x", ""]]);
+  assert.deepEqual(rows("| term | 译法 | 释义 |\n|---|:--:|---|\n| ribosome | 核糖体 | makes protein |"), [
+    ["ribosome", "核糖体", "makes protein"],
+  ]);
+  // Tab wins over "=", "=" over a comma; the full-width comma is not a separator.
+  assert.deepEqual(rows("a=b\tc,d"), [["a=b", "c,d", ""]]);
+  assert.deepEqual(rows("xx = y, z"), [["xx", "y, z", ""]]);
+  assert.deepEqual(rows("你好，世界"), [["你好，世界", "", ""]]);
+});
+
+test("term lists: bullets, comments, headers, BOM, duplicates", () => {
+  assert.deepEqual(
+    rows("\uFEFFterm,translation\n# Biology\n\n- cell = 细胞\n* gene\n• protein\n1. enzyme\n2) lipid\nCell,重复\n x"),
+    [["cell", "细胞", ""], ["gene", "", ""], ["protein", "", ""], ["enzyme", "", ""], ["lipid", "", ""]],
+  );
+  assert.deepEqual(rows("术语,译法\n光合作用,photosynthesis"), [["光合作用", "photosynthesis", ""]]);
+  assert.deepEqual(rows("Term\tTranslation\nfoo\tbar"), [["foo", "bar", ""]]);
+  assert.deepEqual(rows("term\nfoo,x"), [["term", "", ""], ["foo", "x", ""]], "a lone word is a term; only a first line with cells is a header");
+  assert.deepEqual(parseTermList(""), []);
+});
+
+test("term lists merge as the user's own terms", () => {
+  const ids = ["n1", "n2", "n3"];
+  const base = [
+    { id: "d", term: "Kubernetes", aliases: ["K8s"], translation: "old", source: "doc", docId: "x", docName: "x.pdf" },
+    { id: "u", term: "cell", translation: "细胞", definition: "unit", source: "user" },
+  ];
+  const r = mergeTermList(base, parseTermList("K8s = 容器编排\ncell\nCell = \ngene = 基因"), { max: 400, newId: () => ids.shift() });
+  assert.deepEqual([r.added, r.updated, r.skipped], [1, 1, 0]);
+  const by = (id) => r.entries.find((e) => e.id === id);
+  assert.equal(by("d").term, "Kubernetes");
+  assert.equal(by("d").translation, "容器编排");
+  assert.equal(by("d").source, "user");
+  assert.equal(by("d").docId, undefined);
+  assert.deepEqual(by("d").aliases, ["K8s"]);
+  assert.equal(by("u").translation, "细胞");
+  assert.equal(by("u").definition, "unit");
+  assert.equal(r.entries[0].term, "gene");
+  const full = mergeTermList(base, parseTermList("aa\nbb\ncc"), { max: 3, newId: () => "z" });
+  assert.deepEqual([full.added, full.skipped, full.entries.length], [1, 2, 3]);
+});
+
+test("term lists: importing an alias or a bare word keeps what the entry has", () => {
+  const base = [{ id: "d", term: "Kubernetes", aliases: ["K8s"], translation: "容器编排", definition: "def", source: "doc", docId: "x", docName: "x.pdf" }];
+  const r = mergeTermList(base, parseTermList("K8s"), { max: 400, newId: () => "n" });
+  assert.deepEqual([r.added, r.updated], [0, 1]);
+  assert.deepEqual(
+    [r.entries[0].term, r.entries[0].translation, r.entries[0].definition, r.entries[0].source, r.entries[0].docId],
+    ["Kubernetes", "容器编排", "def", "user", undefined],
+  );
+  const again = mergeTermList(r.entries, parseTermList("Kubernetes"), { max: 400, newId: () => "n" });
+  assert.deepEqual([again.added, again.updated], [0, 0]);
+});
+
+test("term lists: a term name wins over another entry's alias", () => {
+  const base = [
+    { id: "a", term: "foo", aliases: ["bar"], source: "doc" },
+    { id: "b", term: "bar", source: "user" },
+  ];
+  const r = mergeTermList(base, parseTermList("bar = X"), { max: 400, newId: () => "n" });
+  assert.deepEqual([r.added, r.updated, r.entries.length], [0, 1, 2]);
+  assert.equal(r.entries.find((e) => e.id === "b").translation, "X");
+  assert.equal(r.entries.find((e) => e.id === "a").translation, undefined);
+});
+
+test("term lists: separators, tables and headers in odd shapes", () => {
+  assert.deepEqual(rows("foo=>bar\nx<=y\nab == cd\nsee https://a.b/?q=1\nqq = https://a.b/?q=1"), [
+    ["foo", "bar", ""], ["x<=y", "", ""], ["ab == cd", "", ""], ["see https://a.b/?q=1", "", ""], ["qq", "https://a.b/?q=1", ""],
+  ]);
+  assert.deepEqual(rows("aa\r\rbb\rcc = 译"), [["aa", "", ""], ["bb", "", ""], ["cc", "译", ""]]);
+  assert.deepEqual(rows("\t忽略\nfoo\tbar"), [["foo", "bar", ""]]);
+  assert.deepEqual(rows("| term | 译法 |\n| :- | -: |\n| a\\|b | 译 |\n| gene | 基因 |"), [["a|b", "译", ""], ["gene", "基因", ""]]);
+  assert.deepEqual(rows("intro line\n| h1 | h2 |\n|---|---|\n| ribosome | 核糖体 |"), [["intro line", "", ""], ["ribosome", "核糖体", ""]]);
+  assert.deepEqual(rows("name | 译法\n---|---\nribosome | 核糖体\nplain"), [["ribosome", "核糖体", ""], ["plain", "", ""]]);
+  assert.deepEqual(rows("cell,Translation\ngene,基因"), [["gene", "基因", ""]]);
+  assert.deepEqual(rows("English,中文\ngene,基因"), [["gene", "基因", ""]]);
+});
+
+test("term lists: a very long whitespace run parses quickly", () => {
+  const started = Date.now();
+  parseTermList(`a${" ".repeat(100_000)}b`);
+  parseTermList(`a${" ".repeat(100_000)}= b`);
+  assert.ok(Date.now() - started < 1000);
 });

@@ -2,7 +2,7 @@ import { hasArchiveContent, openSession, writeSession } from "../lib/session-mer
 import { createAiRoutes } from "./ai-routes.ts";
 import { browserAsset, isBrowserAsset, liveScreenKey } from "./assets.ts";
 import { createDocuments } from "./documents.ts";
-import { deleteGlossaryTerms, mergeGlossaryTerms, readGlossary, saveGlossaryTerm } from "./glossary.ts";
+import { deleteGlossaryTerms, importGlossaryTerms, mergeGlossaryTerms, readGlossary, saveGlossaryTerm } from "./glossary.ts";
 import { apiError, errorBody, json } from "./http.ts";
 import { createMeetings } from "./meetings.ts";
 import { createProviders } from "./providers.ts";
@@ -101,6 +101,8 @@ export function createWebRuntime({
       }
       return json({ ...await readGlossary(db), added, updated, cost });
     }
+    if (path === "/api/glossary/import" && method === "POST")
+      return json(await importGlossaryTerms(db, (await request.json())?.text));
     const glossary = path.match(/^\/api\/glossary(?:\/([\w-]+))?$/);
     if (glossary) {
       const id = glossary[1];

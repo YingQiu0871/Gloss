@@ -324,3 +324,18 @@ test("history merges checkpoint saves, searches across meetings, asks with sourc
   await ok(await runtime.request("/api/meetings/mtg_orion", { method: "DELETE" }));
   assert.equal((await runtime.request(imageUrl)).status, 404);
 });
+
+test("a pasted term list is merged into the glossary as the user's own terms", async () => {
+  const runtime = createWebRuntime({ db: createMemoryStorage() });
+  const first = await ok(await send(runtime, "/api/glossary/import", { text: "cell = 细胞\nKubernetes\n# note" }));
+  assert.deepEqual([first.added, first.updated, first.skipped], [2, 0, 0]);
+  const again = await ok(await send(runtime, "/api/glossary/import", { text: "cell = 新译法\nKubernetes" }));
+  assert.deepEqual([again.added, again.updated], [0, 1]);
+  assert.deepEqual(again.entries.map((e) => [e.term, e.translation, e.source]), [["cell", "新译法", "user"], ["Kubernetes", "", "user"]]);
+  const full = await ok(await send(runtime, "/api/glossary/import", { text: Array.from({ length: 405 }, (_, i) => `term${i}`).join("\n") }));
+  assert.deepEqual([full.added, full.skipped, full.entries.length], [398, 7, 400]);
+  assert.equal((await send(runtime, "/api/glossary/import", { text: "  " })).status, 400);
+  const none = await send(runtime, "/api/glossary/import", { text: "# nothing" });
+  assert.equal(none.status, 400);
+  assert.match(await none.text(), /No terms found/);
+});

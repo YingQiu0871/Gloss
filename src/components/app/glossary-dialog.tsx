@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { LoaderCircle, Pencil, Plus, ScanText, Search, Trash2, X } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import { LoaderCircle, Pencil, Plus, ScanText, Search, Trash2, Upload, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { api, formatCost } from "@/lib/ai";
 import { foldSameLength } from "@/lib/glossary.mjs";
 import { tr, useTr } from "@/lib/i18n";
@@ -101,13 +102,85 @@ function EntryForm({
   );
 }
 
+/** A pasted or chosen term list: one line per term, read in the browser. */
+function ImportForm({ onDone, onCancel }: { onDone: (text: string) => Promise<void>; onCancel: () => void }) {
+  const { tr: t } = useTr();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  return (
+    <form
+      className="swap-in grid gap-2.5 rounded-xl bg-bg p-3 shadow-[0_0_0_1px_var(--line)]"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setBusy(true);
+        void onDone(text).finally(() => setBusy(false));
+      }}
+    >
+      <p id="glossary-import-hint" className="text-[13px] leading-5 text-muted">
+        {t(
+          "每行一个术语，可写「术语 = 译法」；也支持 CSV / TSV / Markdown 表格。列表里的译法和释义会替换已有的；留空则保留原来的。",
+          "One term per line, optionally \"term = translation\"; CSV, TSV and Markdown tables also work. A translation or definition in the list replaces the one you have; blank ones keep it.",
+        )}
+      </p>
+      <Textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        rows={6}
+        autoFocus
+        disabled={busy}
+        aria-label={t("词表内容", "Term list")}
+        aria-describedby="glossary-import-hint"
+        placeholder={t("例如：\nservice credit = 服务费抵扣额\nKubernetes", "e.g.\nservice credit = 服务费抵扣额\nKubernetes")}
+        className="text-[14px]"
+      />
+      <input
+        ref={file}
+        type="file"
+        accept=".txt,.csv,.tsv,.md,text/plain"
+        aria-label={t("选择词表文件", "Choose a term list file")}
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          e.target.value = "";
+          if (!picked) return;
+          if (picked.size > 1_000_000) return void toast.error(t("文件太大（最大 1 MB）", "The file is too large (1 MB at most)"));
+          void picked.arrayBuffer().then(
+            (bytes) => {
+              try {
+                setText(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+              } catch {
+                setText(new TextDecoder("gb18030").decode(bytes));
+              }
+            },
+            () => toast.error(t("读不出这个文件", "Could not read this file")),
+          );
+        }}
+      />
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" size="xs" variant="secondary" disabled={busy} onClick={() => file.current?.click()}>
+          <Upload />
+          {t("选择文件…", "Choose file…")}
+        </Button>
+        <Button type="button" size="xs" variant="ghost" disabled={busy} onClick={onCancel}>
+          {t("取消", "Cancel")}
+        </Button>
+        <Button type="submit" size="xs" variant="brand" disabled={busy || !text.trim()}>
+          {busy && <LoaderCircle className="animate-spin" />}
+          {t("导入", "Import")}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function GlossaryDialog() {
   const { tr: t } = useTr();
   const open = useGlossStore((s) => s.glossaryOpen);
   const entries = useGlossStore((s) => s.glossary);
   const docs = useGlossStore((s) => s.docs);
   const [query, setQuery] = useState("");
-  const [editing, setEditing] = useState<string | "new" | null>(null);
+  const [editing, setEditing] = useState<string | "new" | "import" | null>(null);
   const [extracting, setExtracting] = useState(false);
   const shown = useMemo(() => {
     const q = foldSameLength(query.trim());
@@ -130,6 +203,24 @@ export function GlossaryDialog() {
       setEditing(null);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : t("保存失败", "Failed to save"));
+    }
+  }
+  async function importList(text: string) {
+    try {
+      const r = await api<GlossaryState & { added: number; updated: number; skipped: number }>("/api/glossary/import", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      });
+      useGlossStore.getState().setGlossary(r);
+      setEditing(null);
+      toast.success(
+        t(
+          `术语表：新增 ${r.added} 个${r.updated ? `，更新 ${r.updated} 个` : ""}${r.skipped ? `；另有 ${r.skipped} 个因术语表最多 400 条未导入` : ""}`,
+          `Glossary: ${r.added} added${r.updated ? `, ${r.updated} updated` : ""}${r.skipped ? `; ${r.skipped} skipped because the glossary holds at most 400 terms` : ""}`,
+        ),
+      );
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("导入失败", "Import failed"));
     }
   }
   async function remove(path: string) {
@@ -191,6 +282,10 @@ export function GlossaryDialog() {
             {extracting ? <LoaderCircle className="animate-spin" /> : <ScanText />}
             {extracting ? t("正在提取…", "Extracting…") : t("从资料提取", "Extract from documents")}
           </Button>
+          <Button size="sm" variant="secondary" aria-expanded={editing === "import"} onClick={() => setEditing("import")}>
+            <Upload />
+            {t("导入词表", "Import list")}
+          </Button>
           <Button size="sm" variant="brand" onClick={() => setEditing("new")}>
             <Plus />
             {t("添加", "Add")}
@@ -202,7 +297,12 @@ export function GlossaryDialog() {
               <EntryForm initial={EMPTY} onDone={(d) => save(d)} onCancel={() => setEditing(null)} />
             </div>
           )}
-          {!shown.length && editing !== "new" ? (
+          {editing === "import" && (
+            <div className="mb-3">
+              <ImportForm onDone={importList} onCancel={() => setEditing(null)} />
+            </div>
+          )}
+          {!shown.length && editing !== "new" && editing !== "import" ? (
             <p className="px-2 py-8 text-center text-[15px] leading-7 text-muted">
               {entries.length
                 ? t("没有匹配的术语。", "No matching terms.")

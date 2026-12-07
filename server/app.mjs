@@ -106,6 +106,7 @@ import {
   extractTerms,
   forgetDocument,
   glossary,
+  importTerms,
   saveTerm,
   sttHint,
 } from "./glossary.mjs";
@@ -847,6 +848,13 @@ export function createApp() {
   app.delete("/api/glossary", (_, res) => {
     clearExtracted();
     res.json(glossary());
+  });
+  // A pasted or uploaded term list, merged in as the user's own terms.
+  app.post("/api/glossary/import", (req, res) => {
+    const list = req.body?.text;
+    if (typeof list !== "string" || !list.trim()) throw new Error("请粘贴词表或选择文件。");
+    if (list.length > 200_000) throw new Error("词表太长，请拆成几份导入（每份最多 20 万字）。");
+    res.json({ ...importTerms(list), ...glossary() });
   });
   app.post("/api/glossary/extract", async (req, res) => {
     const docId = text(req.body?.docId, 80);

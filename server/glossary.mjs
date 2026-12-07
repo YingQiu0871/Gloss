@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readJson, saveJson, settings } from "./config.mjs";
 import { glossarySystem } from "./prompts.mjs";
 import { completeJson } from "./tasks.mjs";
-import { cleanEntry, termKey } from "../src/lib/glossary.mjs";
+import { cleanEntry, mergeTermList, parseTermList, termKey } from "../src/lib/glossary.mjs";
 
 const MAX_TERMS = 400;
 let state = null;
@@ -52,6 +52,15 @@ export function saveTerm(body, id) {
 
 export function deleteTerm(id) {
   store(glossary().entries.filter((e) => e.id !== id));
+}
+
+/** Merges a pasted term list as the user's own terms; reports what changed. */
+export function importTerms(text) {
+  const list = parseTermList(text);
+  if (!list.length) throw new Error("没有找到术语。每行写一个术语。");
+  const result = mergeTermList(glossary().entries, list, { max: MAX_TERMS, newId: randomUUID });
+  if (result.added || result.updated) store(result.entries);
+  return { added: result.added, updated: result.updated, skipped: result.skipped };
 }
 
 /** A deleted document takes its extracted terms along; edited ones stay. */

@@ -313,3 +313,149 @@ export function cleanEntry(value) {
 /** Same term, ignoring case, accents and spacing. */
 export const termKey = (term) =>
   foldSameLength(term).replace(/[\s\-_.'’]+/g, "");
+
+// Header words of a pasted list ("term,translation", "术语 | 译法"): the first
+// line is skipped when its first cell is one of these, or its second cell one
+// of the translation words.
+const HEADER_CELLS = new Set([
+  "term", "terms", "word", "words", "glossary", "english", "source", "术语", "词", "词汇", "单词", "名词", "原文", "词语", "英文",
+]);
+const HEADER_TRANSLATIONS = new Set([
+  "translation", "translations", "chinese", "english", "meaning", "definition", "target", "source",
+  "译法", "翻译", "译文", "中文", "英文", "释义",
+]);
+
+/** Cells of a Markdown table row: unescaped pipes split, "\|" is a pipe. */
+const tableCells = (line) =>
+  line.replace(/^\|/, "").replace(/(?<!\\)\|$/, "").split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
+const isRule = (cells) => cells.every((c) => /^:?-+:?$/.test(c));
+
+/** The first "=", "＝", "→", "->" or "=>" that separates term from translation. */
+function separatorAt(line) {
+  const url = line.includes("://");
+  for (const m of line.matchAll(/=>|->|[=＝→]/g)) {
+    if (m[0] === "=") {
+      const i = m.index;
+      if (/[<>!=]/.test(line[i - 1] ?? "") || line[i + 1] === "=") continue;
+      if (url && !(/\s/.test(line[i - 1] ?? "") && /\s/.test(line[i + 1] ?? ""))) continue;
+    }
+    return m;
+  }
+  return null;
+}
+
+/** Fields of one CSV line; double quotes keep commas, "" is a quote. */
+function csvCells(line) {
+  const cells = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch !== '"') cell += ch;
+      else if (line[i + 1] === '"') (cell += '"'), i++;
+      else quoted = false;
+    } else if (ch === '"' && !cell.trim()) {
+      cell = "";
+      quoted = true;
+    } else if (ch === ",") (cells.push(cell), (cell = ""));
+    else cell += ch;
+  }
+  cells.push(cell);
+  return cells.map((c) => c.trim());
+}
+
+/**
+ * Terms from a pasted or uploaded list, one per line, cleaned and without
+ * duplicates (the first wins). Cells are split by the first rule that fits:
+ * Markdown table rows (a line starting or ending with "|", or any line with "|"
+ * under a pipe-less "---|---" rule), then tabs, then "=" "＝" "→" "->" "=>"
+ * (term and translation), then ASCII commas (CSV). The full-width comma is not
+ * a separator, so Chinese sentences stay whole. Blank lines, "#" lines, table
+ * rules and their header row, and a header line are skipped; list bullets and
+ * numbers go.
+ * @param {string} text
+ * @returns {{ term: string, translation: string, definition: string, aliases: string[] }[]}
+ */
+export function parseTermList(text) {
+  const out = [];
+  const seen = new Set();
+  let first = true;
+  let inTable = false;
+  let prev = null; // the entry the previous line produced
+  for (const raw of String(text ?? "").replace(/^\uFEFF/, "").split(/\r\n?|\n/)) {
+    const line = raw.trim();
+    const before = prev;
+    prev = null;
+    if (!line) {
+      inTable = false;
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    /** @type {string[]} */
+    let cells;
+    const piped = line.startsWith("|") || line.endsWith("|");
+    if (piped || (inTable && line.includes("|")) || (line.includes("|") && /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)+\|?$/.test(line))) {
+      cells = tableCells(line);
+      if (isRule(cells)) {
+        // The row before a table rule is the header; the rows after are data.
+        if (before && out.at(-1) === before) (out.pop(), seen.delete(termKey(before.term)));
+        inTable = true;
+        continue;
+      }
+    } else {
+      inTable = false;
+      if (raw.includes("\t")) {
+        cells = raw.split("\t").map((c) => c.trim());
+        if (!cells[0]) continue;
+      } else cells = [line];
+      cells[0] = cells[0].replace(/^(?:[-*•]\s+|\d{1,3}[.)、]\s+)/, "");
+      if (cells.length === 1) {
+        const sep = separatorAt(cells[0]);
+        if (sep) cells = [cells[0].slice(0, sep.index), cells[0].slice(sep.index + sep[0].length)].map((c) => c.trim());
+        else if (cells[0].includes(",")) cells = csvCells(cells[0]);
+      }
+    }
+    const isFirst = first;
+    first = false;
+    if (isFirst && cells.length > 1 && (HEADER_CELLS.has(cells[0].toLowerCase()) || HEADER_TRANSLATIONS.has(cells[1].toLowerCase()))) continue;
+    const entry = cleanEntry({ term: cells[0], translation: cells[1], definition: cells[2] });
+    if (!entry || seen.has(termKey(entry.term))) continue;
+    seen.add(termKey(entry.term));
+    out.push(entry);
+    prev = entry;
+  }
+  return out;
+}
+
+/**
+ * Merges a parsed term list into `entries` as the user's own terms. A term
+ * that matches an existing one (by name first, then alias) keeps its name,
+ * aliases and id and becomes the user's, with the list's translation and
+ * definition where it gives them. At `max` terms, further new ones are skipped.
+ * @param {GlossaryEntry[]} entries
+ * @param {ReturnType<typeof parseTermList>} list
+ * @param {{ max: number, newId: () => string }} options
+ */
+export function mergeTermList(entries, list, { max, newId }) {
+  const next = [...entries];
+  /** @type {GlossaryEntry[]} */
+  const fresh = [];
+  let updated = 0;
+  let skipped = 0;
+  for (const item of list) {
+    const key = termKey(item.term);
+    let at = next.findIndex((e) => termKey(e.term) === key);
+    if (at < 0) at = next.findIndex((e) => (e.aliases ?? []).some((a) => termKey(a) === key));
+    if (at >= 0) {
+      const { docId, docName, ...old } = next[at];
+      const translation = item.translation || old.translation;
+      const definition = item.definition || old.definition;
+      if (old.source === "user" && translation === old.translation && definition === old.definition) continue;
+      next[at] = { ...old, translation, definition, source: /** @type {const} */ ("user") };
+      updated++;
+    } else if (next.length + fresh.length >= max) skipped++;
+    else fresh.push({ id: newId(), ...item, source: /** @type {const} */ ("user"), at: Date.now() });
+  }
+  return { entries: [...fresh, ...next], added: fresh.length, updated, skipped };
+}

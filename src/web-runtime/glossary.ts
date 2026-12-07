@@ -1,4 +1,4 @@
-import { cleanEntry, termKey, type GlossaryEntry } from "../lib/glossary.mjs";
+import { cleanEntry, mergeTermList, parseTermList, termKey, type GlossaryEntry } from "../lib/glossary.mjs";
 import type { WebStorage } from "./storage.ts";
 import { apiError } from "./http.ts";
 
@@ -72,5 +72,23 @@ export function mergeGlossaryTerms(db: WebStorage, doc: GlossaryDoc, terms: unkn
       }
     });
     return { added, updated };
+  });
+}
+
+export function importGlossaryTerms(db: WebStorage, text: unknown) {
+  if (typeof text !== "string" || !text.trim()) throw apiError("请粘贴词表或选择文件。 / Paste a term list or choose a file.");
+  if (text.length > 200_000)
+    throw apiError("词表太长，请拆成几份导入（每份最多 20 万字）。 / The list is too long. Import it in parts of up to 200,000 characters.");
+  const list = parseTermList(text);
+  if (!list.length) throw apiError("没有找到术语。每行写一个术语。 / No terms found. Put one term on each line.");
+  return db.update(["glossary"], async (tx) => {
+    const state = await readGlossary(tx);
+    const { entries, ...counts } = mergeTermList(state.entries, list, { max: maxTerms, newId: () => crypto.randomUUID() });
+    if (counts.added || counts.updated) {
+      state.entries = entries;
+      state.version += 1;
+      await tx.put("glossary", "state", state);
+    }
+    return { ...counts, ...state };
   });
 }
